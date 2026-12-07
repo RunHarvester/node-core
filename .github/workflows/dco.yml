@@ -24,6 +24,8 @@ jobs:
           missing=0
           for sha in $(git rev-list --no-merges "$BASE_SHA..$HEAD_SHA"); do
             author="$(git log -1 --format='%an <%ae>' "$sha")"
+            # Bots such as Dependabot cannot sign off; their commits are reviewed in the pull request instead.
+            case "$author" in *'[bot]@users.noreply.github.com>') continue ;; esac
             if ! git log -1 --format='%B' "$sha" | grep -qiF "Signed-off-by: $author"; then
               echo "::error::Commit $sha has no 'Signed-off-by: $author' line."
               missing=1
