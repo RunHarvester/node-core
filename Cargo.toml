@@ -15,7 +15,7 @@ axum = "0.8"
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 directories = "6"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = "3"
 futures = "0.3"
 hex = "0.4"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }

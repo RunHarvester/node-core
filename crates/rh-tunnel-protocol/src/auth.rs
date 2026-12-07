@@ -33,7 +33,10 @@ pub struct NodeKey(SigningKey);
 
 impl NodeKey {
     pub fn generate() -> Self {
-        Self(SigningKey::generate(&mut rand_core::OsRng))
+        let mut seed = [0u8; 32];
+
+        rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut seed);
+        Self(SigningKey::from_bytes(&seed))
     }
 
     pub fn from_secret_bytes(bytes: &[u8; 32]) -> Self {
