@@ -163,24 +163,6 @@ impl ApiClient {
         Ok(list.items)
     }
 
-    /// `account` is an e-mail or a numeric account id; the invitee confirms on the website.
-    pub async fn invite_access(&self, access_token: &str, node_id: &str, account: &str) -> Result<()> {
-        let url = self.device_url(node_id, &[ACCESS_SEGMENT]);
-        let body = serde_json::json!({ "account_id": account });
-
-        resource(self.http.post(url).bearer_auth(access_token).json(&body))
-            .await
-            .map(drop)
-    }
-
-    pub async fn remove_access(&self, access_token: &str, node_id: &str, user_id: u64) -> Result<()> {
-        let url = self.device_url(node_id, &[ACCESS_SEGMENT, &user_id.to_string()]);
-
-        resource(self.http.delete(url).bearer_auth(access_token))
-            .await
-            .map(drop)
-    }
-
     fn device_url(&self, node_id: &str, segments: &[&str]) -> String {
         let mut path = format!("{DEVICES_PATH}/{node_id}");
 
@@ -193,7 +175,7 @@ impl ApiClient {
     }
 }
 
-/// For resource endpoints a 400 is a rejected request (e.g. an unknown invitee), not a lost sign-in.
+/// For resource endpoints a 400 is a rejected request (e.g. a refused rename), not a lost sign-in.
 async fn resource(request: RequestBuilder) -> Result<Response> {
     let response = request.send().await?;
 

@@ -32,23 +32,4 @@ impl Node {
             .authorized(|token| async move { api.list_access(&token, node_id).await })
             .await
     }
-
-    /// `account` is an e-mail or a numeric account id.
-    pub async fn invite(&self, account: &str) -> Result<()> {
-        let node_id = self.ensure_device().await?;
-        let (api, node_id, account) = (&self.account.api, &node_id, account.trim());
-
-        self.account
-            .authorized(|token| async move { api.invite_access(&token, node_id, account).await })
-            .await
-    }
-
-    pub async fn remove_access(&self, user_id: u64) -> Result<()> {
-        let node_id = self.ensure_device().await?;
-        let (api, node_id) = (&self.account.api, &node_id);
-
-        self.account
-            .authorized(|token| async move { api.remove_access(&token, node_id, user_id).await })
-            .await
-    }
 }

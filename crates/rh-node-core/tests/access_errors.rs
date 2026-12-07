@@ -1,10 +1,10 @@
-//! A rejected access change carries the server's own message so the app can show it as is.
+//! A rejected access request carries the server's own message so the app can show it as is.
 
-use axum::{Json, Router, http::StatusCode, routing::post};
+use axum::{Json, Router, http::StatusCode, routing::get};
 use rh_node_core::{CoreError, NodeConfig, api::ApiClient};
 use tokio::net::TcpListener;
 
-const MESSAGE: &str = "No RunHarvester account uses this e-mail.";
+const MESSAGE: &str = "This device is not available.";
 
 async fn serve(router: Router) -> ApiClient {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -17,10 +17,10 @@ async fn serve(router: Router) -> ApiClient {
 }
 
 #[tokio::test]
-async fn rejected_invite_keeps_the_server_message() {
+async fn rejected_list_keeps_the_server_message() {
     let api = serve(Router::new().route(
         "/api/v1/node/devices/n1/access",
-        post(|| async {
+        get(|| async {
             (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({ "error": "Request failed", "message": MESSAGE })),
@@ -29,7 +29,7 @@ async fn rejected_invite_keeps_the_server_message() {
     ))
     .await;
 
-    let error = api.invite_access("token", "n1", "x@example.test").await.unwrap_err();
+    let error = api.list_access("token", "n1").await.unwrap_err();
 
     assert!(matches!(&error, CoreError::Rejected(message) if message == MESSAGE));
     assert_eq!(error.to_string(), MESSAGE);
@@ -37,13 +37,10 @@ async fn rejected_invite_keeps_the_server_message() {
 
 #[tokio::test]
 async fn rejection_without_a_message_falls_back_to_the_status() {
-    let api = serve(Router::new().route(
-        "/api/v1/node/devices/n1/access",
-        post(|| async { StatusCode::CONFLICT }),
-    ))
-    .await;
+    let api =
+        serve(Router::new().route("/api/v1/node/devices/n1/access", get(|| async { StatusCode::CONFLICT }))).await;
 
-    let error = api.invite_access("token", "n1", "7").await.unwrap_err();
+    let error = api.list_access("token", "n1").await.unwrap_err();
 
     assert!(matches!(error, CoreError::Status(409)));
 }
