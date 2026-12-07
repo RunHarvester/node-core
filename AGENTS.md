@@ -89,6 +89,8 @@ not belong in this repository.
   `api`, `release`.
 - Every commit is signed off for the [DCO](https://developercertificate.org/): `git commit -s`. Use the identity of
   the person responsible for the change.
+- Turn on the repository hooks once per clone: `git config core.hooksPath .githooks`. The `commit-msg` hook rejects a
+  subject that is not Conventional Commits or a message without a sign-off; CI checks the same and the pull request title.
 - One logical change per pull request, with the commands you ran and their result. User-visible changes go under
   "Unreleased" in `CHANGELOG.md`.
 

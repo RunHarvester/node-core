@@ -1,7 +1,9 @@
-name: DCO
+name: Pull request checks
 
 on:
   pull_request:
+    # edited: a changed title is checked again
+    types: [opened, edited, synchronize, reopened]
 
 permissions:
   contents: read
@@ -36,3 +38,37 @@ jobs:
             echo "See CONTRIBUTING.md, section 'Developer Certificate of Origin'."
           fi
           exit "$missing"
+
+  conventional:
+    name: Conventional Commits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The pull request title becomes the squash commit on main; every commit in the branch must follow the format too.
+      - name: Title and commit subjects follow Conventional Commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9._/-]+\))?!?: [^ ].*$'
+          bad=0
+          check() {
+            case "$2" in "Merge "* | "Revert "*) return ;; esac
+            if ! printf '%s\n' "$2" | grep -Eq "$pattern" || [ ${#2} -gt 100 ]; then
+              echo "::error::$1 is not a Conventional Commits subject (max 100 characters): $2"
+              bad=1
+            fi
+          }
+          check "The pull request title" "$PR_TITLE"
+          for sha in $(git rev-list --no-merges "$BASE_SHA..$HEAD_SHA"); do
+            check "Commit $sha" "$(git log -1 --format=%s "$sha")"
+          done
+          if [ "$bad" -ne 0 ]; then
+            echo "Format: <type>(<scope>)!: <summary>, type one of: build chore ci docs feat fix perf refactor revert style test. See CONTRIBUTING.md, section 'Commit messages'."
+          fi
+          exit "$bad"
