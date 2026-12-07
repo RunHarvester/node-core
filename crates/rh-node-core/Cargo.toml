@@ -1,0 +1,47 @@
+[package]
+name = "rh-node-core"
+description = "Headless core of RunHarvester Node."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["keychain"]
+# The OS keychain (the D-Bus Secret Service on Linux). Off (the minimal static build for routers, which has no
+# D-Bus), the secrets always live in the 0600 file.
+keychain = ["dep:keyring"]
+
+[dependencies]
+async-tungstenite = { workspace = true, features = ["tokio-rustls-webpki-roots"] }
+base64.workspace = true
+chrono.workspace = true
+directories.workspace = true
+futures.workspace = true
+keyring = { workspace = true, optional = true }
+open.workspace = true
+# 64-bit atomics for the byte counters: MIPS32 has none in std.
+portable-atomic = "1"
+rand_core.workspace = true
+reqwest.workspace = true
+rh-tunnel-protocol.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[dev-dependencies]
+axum.workspace = true

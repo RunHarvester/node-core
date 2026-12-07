@@ -1,0 +1,73 @@
+name: Bug report
+description: Something does not work as the documentation says it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem.
+        **Security problems do not belong here:** report them privately as described in [SECURITY.md](https://github.com/RunHarvester/node-core/blob/main/SECURITY.md).
+        Remove account e-mails, node ids, tokens and IP addresses from anything you paste.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The tag or commit of node-core, and the app that uses it (with its version).
+      placeholder: "0.1.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Android
+        - ESP32
+        - Not platform-specific
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system or board details
+      placeholder: "Windows 11 24H2 / Ubuntu 24.04 / Android 15 on Pixel 8 / T-Display-S3 16 MB"
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, including any error text on screen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The relevant part of the log (`RUST_LOG=debug` for the desktop app and CLI, the serial log for a board). Target hosts are never logged; please remove anything personal.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched the existing issues and this is not a duplicate.
+          required: true
+        - label: I am on the latest release, or I say above why I cannot update.
+          required: true

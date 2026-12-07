@@ -1,0 +1,57 @@
+[package]
+name = "rh-node-update"
+description = "Signed release manifest checks and self-update for RunHarvester Node."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["client", "keychain", "self-update"]
+# The binary keeps its secrets in the OS keychain. A build without it (the minimal static one) is another artifact: if
+# it shared the manifest key of the keychain build, a node updating itself would lose its refresh token.
+keychain = []
+# The updater of the desktop and CLI: downloads over HTTP, replaces the running binary, signs releases. The ESP32
+# firmware (its own cargo workspace, no tokio-full/reqwest) builds with `default-features = false`, which leaves the
+# manifest format and its signature check, `decide` and `Platform`.
+client = [
+    "dep:hex",
+    "dep:rand_core",
+    "dep:reqwest",
+    "dep:rh-tunnel-protocol",
+    "dep:self-replace",
+    "dep:tokio",
+    "dep:tokio-util",
+    "dep:tracing",
+]
+# The updater downloads and installs new builds. A store build (Microsoft Store) turns it off: the store updates the
+# app, and an app that replaces itself breaks the store's policy. Without it `Updater` still checks the manifest and
+# reports a newer version, but never downloads or installs one.
+self-update = ["client"]
+
+[[bin]]
+name = "rh-node-release"
+path = "src/bin/rh-node-release.rs"
+required-features = ["client"]
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+ed25519-dalek.workspace = true
+hex = { workspace = true, optional = true }
+rand_core = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+rh-tunnel-protocol = { workspace = true, optional = true }
+self-replace = { workspace = true, optional = true }
+semver = { workspace = true, features = ["serde"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, optional = true }
+tokio-util = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+axum.workspace = true

@@ -1,0 +1,36 @@
+[package]
+name = "rh-tunnel-protocol"
+description = "Wire protocol shared by RunHarvester Node and its gateway: multiplexed streams over WebSocket."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license = "Apache-2.0"
+repository.workspace = true
+
+[features]
+# Lets plain `ws://`/`http://` reach private LAN addresses (device firmware talking to a gateway on the dev machine).
+# Release builds never enable it (their workflow checks the feature tree), so a shipped node sends credentials over
+# TLS only, outside this machine.
+dev-insecure = []
+
+[dependencies]
+async-tungstenite.workspace = true
+base64.workspace = true
+ed25519-dalek.workspace = true
+futures.workspace = true
+# The observer trait of `ws_stream_tungstenite` (its close frames and errors); the version it already pulls in.
+pharos = "0.5"
+rand_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# Not the workspace's "full": its signal support does not build for ESP-IDF firmware, which uses this crate too.
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time", "io-util", "net", "macros"] }
+tracing.workspace = true
+url.workspace = true
+ws_stream_tungstenite.workspace = true
+yamux.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+tokio-util.workspace = true
