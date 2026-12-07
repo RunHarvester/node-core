@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Updated dependencies: async-tungstenite 0.35, ed25519-dalek 3, sha2 0.11, base64 0.23, url 2.5.9.
+- `rh-tunnel-protocol`: `ByteStream` no longer uses `ws_stream_tungstenite`; `WsEvent` now carries only the close frame
+  and errors, and `events()` hands them out once.
+
 ## [0.1.1] - 2026-12-07
 
 First public release.
