@@ -10,7 +10,7 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/RunHarvester/node-core"
 
 [workspace.dependencies]
-async-tungstenite = { version = "0.29", default-features = false, features = ["tokio-runtime", "futures-03-sink"] }
+async-tungstenite = { version = "0.35", default-features = false, features = ["tokio-runtime", "futures-03-sink"] }
 axum = "0.8"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
