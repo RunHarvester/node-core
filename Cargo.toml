@@ -10,7 +10,7 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/RunHarvester/node-core"
 
 [workspace.dependencies]
-async-tungstenite = { version = "0.29", default-features = false, features = ["tokio-runtime", "futures-03-sink"] }
+async-tungstenite = { version = "0.35", default-features = false, features = ["tokio-runtime", "futures-03-sink"] }
 axum = "0.8"
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
@@ -35,7 +35,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 windows = { version = "0.61", features = ["Networking_Connectivity", "Win32_System_Power"] }
-ws_stream_tungstenite = { version = "0.15", features = ["tokio_io"] }
 yamux = "0.14"
 rh-tunnel-protocol = { path = "crates/rh-tunnel-protocol" }
 
