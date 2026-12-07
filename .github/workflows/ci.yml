@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -55,6 +55,20 @@ jobs:
       - run: cargo test --workspace --locked
       # A store build has no self-update; its tests prove the updater then never downloads or installs.
       - run: cargo test -p rh-node-update --no-default-features --features client,keychain --locked
+
+  # Advisory, outside "CI result": hosted macOS runners are often unavailable for hours, which must not block merges.
+  test-macos:
+    name: test (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --workspace --locked
 
   # The one check that branch protection requires: green only when every job above is.
   result:
