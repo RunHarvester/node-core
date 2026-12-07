@@ -3,19 +3,19 @@ resolver = "3"
 members = ["crates/rh-tunnel-protocol", "crates/rh-node-core", "crates/rh-node-update"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 authors = ["Isentró Kft."]
 license = "GPL-3.0-or-later"
 repository = "https://github.com/RunHarvester/node-core"
 
 [workspace.dependencies]
-async-tungstenite = { version = "0.29", default-features = false, features = ["tokio-runtime", "futures-03-sink"] }
+async-tungstenite = { version = "0.35", default-features = false, features = ["tokio-runtime", "futures-03-sink"] }
 axum = "0.8"
-base64 = "0.22"
+base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 directories = "6"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = "3"
 futures = "0.3"
 hex = "0.4"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
@@ -27,7 +27,7 @@ self-replace = "1.5"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["compat"] }
@@ -35,7 +35,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 windows = { version = "0.61", features = ["Networking_Connectivity", "Win32_System_Power"] }
-ws_stream_tungstenite = { version = "0.15", features = ["tokio_io"] }
 yamux = "0.14"
 rh-tunnel-protocol = { path = "crates/rh-tunnel-protocol" }
 

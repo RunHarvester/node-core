@@ -4,7 +4,7 @@ use std::{fs, io::Write, path::Path};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
-use rand_core::OsRng;
+use rand_core::{OsRng, RngCore};
 
 use crate::{
     error::{Result, UpdateError},
@@ -16,7 +16,11 @@ const PRIVATE_KEY_MODE: u32 = 0o600;
 
 /// Generates a key pair, writes the private seed to a new file (never overwrites) and returns the public key text.
 pub fn keygen(private_key_path: &Path) -> Result<String> {
-    let key = SigningKey::generate(&mut OsRng);
+    let mut seed = [0u8; 32];
+
+    OsRng.fill_bytes(&mut seed);
+
+    let key = SigningKey::from_bytes(&seed);
     let mut options = fs::OpenOptions::new();
 
     options.write(true).create_new(true);

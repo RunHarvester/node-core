@@ -184,6 +184,25 @@ pub(crate) mod tests {
         );
     }
 
+    /// RFC 8032 section 7.1, test 1: keys and signatures stay byte-compatible across ed25519-dalek upgrades.
+    #[test]
+    fn signs_and_verifies_the_rfc_8032_vector() {
+        let seed: [u8; 32] = decode_fixed("nWGxne/9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A=", "seed").unwrap();
+        let key = SigningKey::from_bytes(&seed);
+        let signature = "5VZDAMNgrHKQhuLMgG6CioSHfx645dl02HPgZSJJAVVfuIIVkKM7rMYeOXAc+bRr0lv18FlbviRlUUFDjnoQCw==";
+
+        assert_eq!(
+            BASE64.encode(key.verifying_key().to_bytes()),
+            "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+        );
+        assert_eq!(BASE64.encode(key.sign(b"").to_bytes()), signature);
+        assert!(
+            key.verifying_key()
+                .verify_strict(b"", &parse_signature(signature).unwrap())
+                .is_ok()
+        );
+    }
+
     #[test]
     fn rejects_a_signature_from_another_key() {
         let bytes = manifest_json("0.2.0", "0.1.0", 100);
