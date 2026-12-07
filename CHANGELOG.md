@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-07
+
 ### Changed
 
 - Updated dependencies: async-tungstenite 0.35, ed25519-dalek 3, sha2 0.11, base64 0.23, url 2.5.9.
@@ -30,5 +32,6 @@ First public release.
   and macOS bundles; the `self-update` feature that store builds turn off; the `rh-node-release` signing tool.
 - Product addresses in one `config` module with `RH_NODE_*` environment overrides.
 
-[Unreleased]: https://github.com/RunHarvester/node-core/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/RunHarvester/node-core/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/RunHarvester/node-core/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/RunHarvester/node-core/releases/tag/v0.1.1

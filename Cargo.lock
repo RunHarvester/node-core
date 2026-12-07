@@ -1758,7 +1758,7 @@ dependencies = [
 
 [[package]]
 name = "rh-node-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-tungstenite",
  "axum",
@@ -1788,7 +1788,7 @@ dependencies = [
 
 [[package]]
 name = "rh-node-update"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1811,7 +1811,7 @@ dependencies = [
 
 [[package]]
 name = "rh-tunnel-protocol"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-tungstenite",
  "base64 0.23.1",

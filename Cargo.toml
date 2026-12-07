@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/rh-tunnel-protocol", "crates/rh-node-core", "crates/rh-node-update"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 authors = ["Isentró Kft."]
 license = "GPL-3.0-or-later"
