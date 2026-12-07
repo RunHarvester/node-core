@@ -1822,7 +1822,7 @@ version = "0.1.1"
 dependencies = [
  "async-tungstenite",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "directories",
  "futures",
@@ -1851,7 +1851,7 @@ name = "rh-node-update"
 version = "0.1.1"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "ed25519-dalek",
  "hex",
@@ -1874,7 +1874,7 @@ name = "rh-tunnel-protocol"
 version = "0.1.1"
 dependencies = [
  "async-tungstenite",
- "base64 0.22.1",
+ "base64 0.23.1",
  "ed25519-dalek",
  "futures",
  "pharos",
