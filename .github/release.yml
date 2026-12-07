@@ -1,0 +1,12 @@
+# Categories of the automatically generated part of release notes (the list of merged pull requests).
+changelog:
+  exclude:
+    authors:
+      - github-actions[bot]
+  categories:
+    - title: Dependencies
+      labels:
+        - dependencies
+    - title: Other changes
+      labels:
+        - "*"

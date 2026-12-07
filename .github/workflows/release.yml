@@ -1,0 +1,51 @@
+name: Release
+
+# node-core is a library: a tag v* publishes a draft release with its changelog section and the merged pull requests;
+# the apps pick the tag up in their Cargo.toml. There is nothing to build or attach.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Draft release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the draft release
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Version matches the workspace
+        run: |
+          VERSION="${TAG#v}"
+          workspace="$(grep -m 1 '^version = ' Cargo.toml | cut -d '"' -f 2)"
+          if [ "$VERSION" != "$workspace" ]; then
+            echo "::error::tag $TAG does not match the workspace version $workspace"
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      - name: Release notes
+        run: |
+          # Every release carries its changelog section; a tag without one is a mistake, not a release.
+          awk -v v="$VERSION" '$0 ~ "^## \\[" v "\\]" {found=1; next} found && /^## \[/ {exit} found {print}' CHANGELOG.md > changes.md
+          if ! grep -q '[^[:space:]]' changes.md; then
+            echo "::error::CHANGELOG.md has no section '## [$VERSION] - <date>' with content; add it before tagging."
+            exit 1
+          fi
+          {
+            cat changes.md
+            echo
+            echo "Use it from Cargo: \`git = \"https://github.com/RunHarvester/node-core\", tag = \"$TAG\"\`."
+          } > notes.md
+          cat notes.md
+      - name: Create the draft release
+        run: gh release create "$TAG" --draft --verify-tag --title "RunHarvester node core $VERSION" --notes-file notes.md --generate-notes
