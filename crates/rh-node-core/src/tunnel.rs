@@ -9,7 +9,7 @@ use async_tungstenite::tungstenite::{
 };
 use futures::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use rh_tunnel_protocol::{
-    GatewayFrame, NodeKey, OpenResponse, Session, ShutdownReason,
+    GatewayFrame, NodeKey, OpenResponse, Session, SessionLimits, ShutdownReason,
     constants::{
         CAPABILITY_LAN, CAPABILITY_UDP, DEAD_PEER_AFTER, HEADER_APP_VERSION, HEADER_NODE_CAPABILITIES, HEADER_NODE_ID,
         HEADER_PROTOCOL_VERSION, HEADER_REFUSAL_REASON, HEADER_SIGNATURE, HEADER_TIMESTAMP, HTTP_UPGRADE_REQUIRED,
@@ -167,12 +167,36 @@ pub async fn connect_with(
 /// (not even a ping) for `dead_peer_timeout`, the owner changes a switch that was announced as `announced`, or the
 /// caller cancels.
 pub async fn serve(
+    session: Session,
+    relay: Relay,
+    cancel: &CancellationToken,
+    dead_peer_timeout: Duration,
+    announced: OwnerPolicy,
+    policy: watch::Receiver<OwnerPolicy>,
+) -> TunnelEnd {
+    let max_streams = SessionLimits::default().yamux_streams();
+
+    serve_up_to(
+        session,
+        relay,
+        cancel,
+        dead_peer_timeout,
+        announced,
+        policy,
+        max_streams,
+    )
+    .await
+}
+
+/// [`serve`] holding at most `max_streams` streams at once (a test uses a small one).
+async fn serve_up_to(
     mut session: Session,
     relay: Relay,
     cancel: &CancellationToken,
     dead_peer_timeout: Duration,
     announced: OwnerPolicy,
     mut policy: watch::Receiver<OwnerPolicy>,
+    max_streams: usize,
 ) -> TunnelEnd {
     let (shutdown_tx, mut shutdown_rx) = mpsc::channel(1);
     let silence = tokio::time::sleep(dead_peer_timeout);
@@ -194,7 +218,15 @@ pub async fn serve(
             stream = session.inbound.recv() => match stream {
                 Some(stream) => {
                     silence.as_mut().reset(tokio::time::Instant::now() + dead_peer_timeout);
-                    streams.spawn(serve_stream(stream, relay.clone(), shutdown_tx.clone()));
+
+                    if streams.len() < max_streams {
+                        streams.spawn(serve_stream(stream, relay.clone(), shutdown_tx.clone()));
+                    } else {
+                        // The gateway let go of streams this node still serves (a slow target or link). Dropping resets
+                        // this one alone; taken, it could push yamux over its cap, which ends the whole tunnel.
+                        tracing::warn!("refused a stream over the node's capacity");
+                        drop(stream);
+                    }
                 }
                 None => break TunnelEnd::Dropped,
             },
@@ -230,7 +262,91 @@ fn unreachable(error: impl std::fmt::Display) -> ConnectError {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use tokio_util::compat::TokioAsyncReadCompatExt;
+
     use super::*;
+    use crate::{gate::Gate, limits::Limits};
+
+    /// Whether the node answers a ping on a fresh stream; a refused stream is reset and gives no answer.
+    async fn answers_a_ping(session: &Session) -> bool {
+        let mut stream = session.opener.open().await.unwrap();
+
+        write_frame(&mut stream, &GatewayFrame::Ping).await.unwrap();
+        read_frame::<_, OpenResponse>(&mut stream).await.is_ok()
+    }
+
+    /// A node full of streams the gateway already let go of resets the next one instead of letting yamux end the
+    /// tunnel, and takes streams again once its handlers finish.
+    #[tokio::test]
+    async fn refuses_streams_over_its_capacity_and_keeps_the_tunnel() {
+        const CAPACITY: usize = 2;
+
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let (node_io, gateway_io) = tokio::io::duplex(1024 * 1024);
+            let gateway = Session::server(gateway_io.compat());
+            let policy = OwnerPolicy {
+                allow_udp: false,
+                allow_local_network: false,
+            };
+            let (_policy_tx, policy_rx) = watch::channel(policy);
+            let relay = Relay {
+                gate: Arc::new(Gate::new(Limits::default())),
+                traffic: Arc::default(),
+            };
+            let cancel = CancellationToken::new();
+            let node = tokio::spawn({
+                let cancel = cancel.clone();
+
+                async move {
+                    let session = Session::client(node_io.compat());
+
+                    serve_up_to(
+                        session,
+                        relay,
+                        &cancel,
+                        Duration::from_secs(60),
+                        policy,
+                        policy_rx,
+                        CAPACITY,
+                    )
+                    .await
+                }
+            });
+
+            // Half an open frame: each handler waits for the rest, standing in for a slow target.
+            let mut busy = Vec::new();
+
+            for _ in 0..CAPACITY {
+                let mut stream = gateway.opener.open().await.unwrap();
+
+                stream.write_all(&[0]).await.unwrap();
+                stream.flush().await.unwrap();
+                busy.push(stream);
+            }
+
+            assert!(
+                !answers_a_ping(&gateway).await,
+                "a stream over capacity must be refused"
+            );
+            assert!(
+                !node.is_finished() && !gateway.driver.is_finished(),
+                "the tunnel must stay up"
+            );
+
+            drop(busy);
+
+            while !answers_a_ping(&gateway).await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+
+            cancel.cancel();
+            assert!(matches!(node.await.unwrap(), TunnelEnd::Cancelled));
+        })
+        .await
+        .expect("capacity test timed out");
+    }
 
     #[tokio::test]
     async fn refuses_a_plain_text_gateway_outside_loopback() {

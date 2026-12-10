@@ -105,7 +105,10 @@ impl Session {
         let mut config = Config::default();
 
         // yamux asserts the window covers every stream's default credit, so the stream count goes first.
-        let streams = limits.yamux_streams();
+        let streams = match mode {
+            Mode::Client => limits.node_yamux_streams(),
+            Mode::Server => limits.yamux_streams(),
+        };
 
         config.set_max_num_streams(streams);
         config.set_max_connection_receive_window(Some(limits.receive_window));
