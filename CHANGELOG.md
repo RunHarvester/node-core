@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- A node's tunnel no longer drops under many parallel connections. The gateway frees a slot as soon as its end of a
+  stream is gone, while the node still counted the stream until its handler finished; yamux then ended the whole
+  session on stream 257. The node's yamux now takes as many streams as its receive window covers (384 by default),
+  `rh-node-core` refuses a single stream over 256 instead, and a target connect stops as soon as the gateway gives up.
+
 ## [0.1.2] - 2026-12-07
 
 ### Changed

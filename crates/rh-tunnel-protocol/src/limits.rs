@@ -50,6 +50,15 @@ impl SessionLimits {
         }
     }
 
+    /// Streams the node's yamux takes: as many as its receive window covers, never fewer than
+    /// [`Self::yamux_streams`] (384 for the default). The gateway frees a slot once its end of a stream is gone, while
+    /// the node still counts the stream until its handler lets go (a target connect or write still running), and yamux
+    /// ends the whole session on one stream over its cap: the room above the gateway's count absorbs that lag, and the
+    /// node refuses streams over [`Self::yamux_streams`] itself.
+    pub fn node_yamux_streams(&self) -> usize {
+        (self.receive_window / DEFAULT_CREDIT as usize).max(self.yamux_streams())
+    }
+
     /// Proxied connections the gateway keeps open at once; with the control streams it never exceeds
     /// [`Self::yamux_streams`].
     pub fn data_slots(&self) -> usize {
@@ -105,6 +114,9 @@ mod tests {
         assert_eq!(SessionLimits::default().data_slots(), 256 - CONTROL_STREAMS);
         assert_eq!(SessionLimits::streams(16).yamux_streams(), 16 + CONTROL_STREAMS);
         assert_eq!(SessionLimits::streams(16).data_slots(), 16);
+        // The node's room for streams the gateway already let go of; a constrained node keeps its memory bound.
+        assert_eq!(SessionLimits::default().node_yamux_streams(), 384);
+        assert_eq!(SessionLimits::streams(16).node_yamux_streams(), 16 + CONTROL_STREAMS);
         assert_eq!(SessionLimits::default().receive_window, 96 * 1024 * 1024);
         assert_eq!(
             SessionLimits::streams(16).receive_window,

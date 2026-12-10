@@ -41,13 +41,19 @@ pub struct Relay {
 }
 
 impl Relay {
-    pub async fn serve_open<S>(&self, stream: S, request: OpenRequest)
+    pub async fn serve_open<S>(&self, mut stream: S, request: OpenRequest)
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
+        let mut probe = [0u8; 1];
         let target = match self.gate.current() {
             Some(_) => Err(OpenError::Unavailable),
-            None => connect_target(dns::shared(), &request, self.reach(request.owner)).await,
+            None => tokio::select! {
+                target = connect_target(dns::shared(), &request, self.reach(request.owner)) => target,
+                // The gateway sends nothing until it has the answer, so a read that ends means it gave up (open timeout,
+                // client gone): the stream is let go now instead of counting against the tunnel for the whole connect.
+                _ = stream.read(&mut probe) => return,
+            },
         };
 
         self.serve_target(stream, target).await;

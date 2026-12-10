@@ -199,3 +199,50 @@ async fn node_session_never_serves_more_streams_than_its_limit() {
     .await
     .expect("limit test timed out");
 }
+
+/// The gateway frees a slot once its end of a stream is gone; the node counts the stream until its handler lets go (a
+/// target connect or write still running on a slow link). A default node session must take a fresh set of streams
+/// while it still holds a full set the gateway already let go of: yamux used to end the whole tunnel on stream 257.
+#[tokio::test]
+async fn node_takes_new_streams_while_it_still_holds_ones_the_gateway_let_go() {
+    const FRESH: usize = 16;
+
+    timeout(TEST_TIMEOUT, async {
+        let (node_io, gateway_io) = tokio::io::duplex(1024 * 1024);
+        let mut node = Session::client(node_io.compat());
+        let gateway = Session::server(gateway_io.compat());
+        let mut held = Vec::new();
+
+        for _ in 0..SessionLimits::default().yamux_streams() {
+            let mut stream = gateway.opener.open().await.unwrap();
+
+            stream.write_all(b"x").await.unwrap();
+            stream.flush().await.unwrap();
+            held.push(node.inbound.recv().await.unwrap());
+        }
+
+        for _ in 0..FRESH {
+            let mut stream = gateway.opener.open().await.unwrap();
+
+            stream.write_all(b"x").await.unwrap();
+            stream.flush().await.unwrap();
+
+            let mut answer = node.inbound.recv().await.expect("the node session must stay up");
+
+            answer.write_all(b"y").await.unwrap();
+            answer.flush().await.unwrap();
+
+            let mut reply = [0u8; 1];
+
+            stream
+                .read_exact(&mut reply)
+                .await
+                .expect("the tunnel must carry the fresh stream");
+            assert_eq!(&reply, b"y");
+        }
+
+        assert!(!node.driver.is_finished(), "the node session must survive");
+    })
+    .await
+    .expect("stale stream test timed out");
+}
