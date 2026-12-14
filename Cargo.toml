@@ -34,7 +34,7 @@ tokio-util = { version = "0.7", features = ["compat"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
-windows = { version = "0.61", features = ["Networking_Connectivity", "Win32_System_Power"] }
+windows = { version = "0.101", features = ["Networking_Connectivity", "Win32_System_Power"] }
 yamux = "0.14"
 rh-tunnel-protocol = { path = "crates/rh-tunnel-protocol" }
 
