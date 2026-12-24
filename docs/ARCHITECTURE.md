@@ -95,8 +95,10 @@ The gateway opens one yamux stream per proxied connection and writes a length-pr
 `rh_tunnel_protocol::net_policy` decides what a node may open, after its own DNS lookup:
 
 - Connections of other accounts: TCP 80 and 443 and UDP 443, public addresses only.
-- Never: private, loopback, link-local, multicast and reserved ranges, and IPv6 forms that carry them (IPv4-mapped,
-  IPv4-compatible `::/96`, 6to4 `2002::/16` with a forbidden embedded IPv4, all of Teredo `2001::/32`).
+- Never: private, loopback, link-local, multicast and reserved ranges, IPv6 outside `2000::/3`, and IPv6 forms that
+  carry a forbidden IPv4 address (IPv4-mapped, IPv4-compatible `::/96`, NAT64, 6to4 `2002::/16`, all of Teredo
+  `2001::/32`).
+- Never, although public: the node's own addresses and its own IPv6 network (the same /64).
 - The owner's own connections may reach the private networks of the node's LAN (`10/8`, `172.16/12`, `192.168/16`) on
   any port only when the owner switched "allow local network" on, on that device. The gateway marks such a flow with
   `"owner":true` only for a node that announced `lan`. Loopback and the node itself stay closed in every case.

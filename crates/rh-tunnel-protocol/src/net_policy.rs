@@ -24,18 +24,19 @@ const FORBIDDEN_V4: &[(Ipv4Addr, u8)] = &[
     (Ipv4Addr::new(240, 0, 0, 0), 4),
 ];
 
-/// IPv6 networks outside the global unicast internet.
+/// IPv6 networks outside the global unicast internet. That is `2000::/3` alone, so the rest is closed as a whole: a
+/// list of the known special ranges missed forms that a network translates to IPv4 (local-use NAT64, SIIT).
 const FORBIDDEN_V6: &[(Ipv6Addr, u8)] = &[
-    // IPv4-compatible (deprecated); also covers `::` and `::1`.
-    (Ipv6Addr::UNSPECIFIED, 96),
-    (Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96),
-    (Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64),
-    // Teredo: the client's IPv4 address is obfuscated and the relay can reach anything.
-    (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),
+    // `::`, `::1`, IPv4-compatible, IPv4-translated `::ffff:0:0:0/96`, NAT64 `64:ff9b::/96` and `64:ff9b:1::/48`.
+    (Ipv6Addr::UNSPECIFIED, 3),
+    (Ipv6Addr::new(0x4000, 0, 0, 0, 0, 0, 0, 0), 2),
+    // Unique local, link-local, the old site-local `fec0::/10` and multicast.
+    (Ipv6Addr::new(0x8000, 0, 0, 0, 0, 0, 0, 0), 1),
+    // IETF protocol assignments, no websites. Teredo `2001::/32` is here: the client's IPv4 address is obfuscated and
+    // the relay can reach anything.
+    (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 23),
     (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32),
-    (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),
-    (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),
-    (Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
+    (Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0), 20),
 ];
 
 /// The private networks of a home or office LAN. Only the node owner's own flows may reach them, and only while
@@ -203,7 +204,12 @@ mod tests {
             "::1",
             "fe80::1",
             "fd00::1",
+            "fec0::1",
+            "ff02::1",
             "::ffff:192.168.1.1",
+            "2001:db8::1",
+            "3fff::1",
+            "5f00::1",
         ] {
             assert!(is_forbidden_ip(ip.parse().unwrap()), "{ip} must be forbidden");
         }
@@ -218,6 +224,10 @@ mod tests {
             "2001:0:4136:e378:8000:63bf:3fff:fdd2",
             "::192.168.1.1",
             "::8.8.8.8",
+            "::ffff:0:192.168.1.1",
+            "64:ff9b::192.168.1.1",
+            "64:ff9b:1::192.168.1.1",
+            "64:ff9b:1:fffe::7f00:1",
         ] {
             assert!(is_forbidden_ip(ip.parse().unwrap()), "{ip} must be forbidden");
         }
@@ -292,6 +302,9 @@ mod tests {
             "1.1.1.1",
             "172.32.0.1",
             "2606:4700:4700::1111",
+            "2001:4860:4860::8888",
+            "2a00:1450:4001:81b::200e",
+            "3ffe::1",
             "::ffff:8.8.8.8",
         ] {
             assert!(!is_forbidden_ip(ip.parse().unwrap()), "{ip} must be allowed");

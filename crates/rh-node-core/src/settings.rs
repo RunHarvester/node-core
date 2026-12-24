@@ -1,6 +1,10 @@
 //! Owner preferences kept as JSON in the data directory.
 
-use std::{fs, io, path::Path};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -53,7 +57,7 @@ pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Opt
     }
 }
 
-/// Write-then-rename so a crash never leaves a half-written file behind.
+/// Write, flush to the disk, then rename, so neither a crash nor a power cut leaves a half-written file behind.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -61,7 +65,11 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
 
     let temporary = path.with_extension(TEMPORARY_EXTENSION);
 
-    fs::write(&temporary, bytes)?;
+    let mut file = fs::File::create(&temporary)?;
+
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
     fs::rename(&temporary, path)?;
 
     Ok(())

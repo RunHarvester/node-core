@@ -39,7 +39,7 @@ Connection: close
 pub const BROWSER_SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 const CALLBACK_PAGE: &str = "<!doctype html><meta charset=utf-8><title>RunHarvester Node</title>\
-    <p>Signed in. You can close this tab and return to RunHarvester Node.</p>";
+    <p>You can close this tab and return to RunHarvester Node.</p>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pkce {

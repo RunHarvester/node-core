@@ -32,6 +32,8 @@ pub const DNS_ASSOCIATION_LOOKUPS_BURST: u32 = 20;
 
 const DOH_CONTENT_TYPE: &str = "application/dns-message";
 const DOH_MAX_RESPONSE_BYTES: usize = 64 * 1024;
+/// The DoH servers answered that they cannot resolve this name (`SERVFAIL` and the like): they are up.
+const NAME_FAILURE: io::ErrorKind = io::ErrorKind::InvalidData;
 
 /// The addresses of a name and how long the resolver says they hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +158,8 @@ impl Resolver {
         if self.doh_is_up() {
             match (self.doh)(key.clone()).await {
                 Ok(answers) => return Ok(self.keep(key, answers)),
+                // One broken domain must not send the names of everyone else to the system resolver.
+                Err(error) if error.kind() == NAME_FAILURE => {}
                 Err(error) => {
                     tracing::debug!(%error, "DoH failed; the system resolver answers for a while");
                     *self.doh_down_until.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -242,7 +246,9 @@ async fn doh_lookup(client: &reqwest::Client, host: &str) -> io::Result<Answers>
         match a {
             // IPv6 is a bonus: a server that answers A is up even when its AAAA failed.
             Ok(a) => return Ok(wire::merge(a, aaaa.ok())),
-            Err(error) => last = error,
+            // One server that answered is enough to know that DoH works.
+            Err(error) if last.kind() != NAME_FAILURE => last = error,
+            Err(_) => {}
         }
     }
 
@@ -269,6 +275,10 @@ async fn post(client: &reqwest::Client, server: &str, query: &[u8]) -> io::Resul
     }
 
     let body = response.bytes().await.map_err(io::Error::other)?;
+
+    if wire::is_failure(&body) {
+        return Err(io::Error::new(NAME_FAILURE, "the DoH server cannot resolve the name"));
+    }
 
     wire::answers(&body).ok_or_else(|| io::Error::other("unreadable DoH answer"))
 }
@@ -316,6 +326,15 @@ mod wire {
         packet.extend_from_slice(&CLASS_IN.to_be_bytes());
 
         Some(packet)
+    }
+
+    /// A response whose code is neither success nor "no such name".
+    pub fn is_failure(packet: &[u8]) -> bool {
+        packet.len() >= HEADER_BYTES
+            && !matches!(
+                u16::from_be_bytes([packet[2], packet[3]]) & RCODE_MASK,
+                0 | RCODE_NXDOMAIN
+            )
     }
 
     /// The addresses of a response and the lowest TTL among them; no addresses for a name that does not exist.
@@ -472,6 +491,27 @@ mod tests {
         );
     }
 
+    /// A domain with broken name servers says nothing about DoH: the next name still goes there.
+    #[tokio::test]
+    async fn a_name_the_doh_servers_cannot_resolve_does_not_switch_doh_off() {
+        let (doh_calls, system_calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let calls = doh_calls.clone();
+        let resolver = Resolver::with_lookups(
+            Arc::new(move |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+
+                Box::pin(async { Err(io::Error::new(NAME_FAILURE, "SERVFAIL")) })
+            }),
+            answering(&["93.184.216.34"], &system_calls),
+            Duration::from_secs(60),
+        );
+
+        resolver.lookup("broken.example", None).await.unwrap();
+        resolver.lookup("other.example", None).await.unwrap();
+
+        assert_eq!(doh_calls.load(Ordering::SeqCst), 2);
+    }
+
     #[tokio::test]
     async fn answers_are_kept_for_their_ttl_and_a_working_doh_never_reaches_the_system_resolver() {
         let (doh_calls, system_calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -545,8 +585,10 @@ mod tests {
         // NXDOMAIN is an answer (no addresses); SERVFAIL is not.
         response[3] = 0x83;
         assert!(wire::answers(&response).unwrap().addresses.is_empty());
+        assert!(!wire::is_failure(&response));
         response[3] = 0x82;
         assert!(wire::answers(&response).is_none());
+        assert!(wire::is_failure(&response));
         assert!(wire::answers(&response[..9]).is_none());
     }
 }

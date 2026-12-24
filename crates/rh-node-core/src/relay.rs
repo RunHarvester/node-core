@@ -14,11 +14,12 @@ use std::{
 use futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, future};
 use rh_tunnel_protocol::{
     OpenError, OpenRequest, OpenResponse, RELAY_BUFFER_BYTES,
+    net_policy::DEFAULT_UDP_PORTS,
     open::write_frame,
     udp::{Datagram, MAX_PAYLOAD_BYTES, read_datagram, write_datagram},
 };
 use tokio::net::{TcpStream, UdpSocket};
-use tokio_util::compat::TokioAsyncReadCompatExt;
+use tokio_util::{compat::TokioAsyncReadCompatExt, sync::CancellationToken};
 
 use crate::{
     access::{Protocol, Reach, admit, precheck},
@@ -29,6 +30,11 @@ use crate::{
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a relayed connection may stay silent once one side has finished. The gateway's end being gone looks the same
+/// as a half-close, so a website that ignores the end would otherwise hold the stream, one of the tunnel's few, forever.
+const HALF_CLOSED_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a website may take to accept one buffer; while a write waits, nobody notices that the gateway's end is gone.
+const TARGET_WRITE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Destinations a UDP association has sent to: only these may answer, so the open socket is no door for strangers.
 const MAX_UDP_PEERS: usize = 1024;
 /// Resolved destinations an association remembers, so a stream of datagrams to one name looks it up once.
@@ -148,13 +154,15 @@ impl Relay {
             let destination = match resolved.get(&key) {
                 Some(destination) => *destination,
                 None => {
-                    let destination = resolve(key.0.clone(), port).await.ok();
+                    let destination = resolve(key.0.clone(), port).await;
 
-                    if resolved.len() < MAX_UDP_RESOLVED {
-                        resolved.insert(key, destination);
+                    // A failed lookup passes (a spent budget, a resolver out of reach): remembering it would cut the
+                    // name off for as long as the association lives.
+                    if resolved.len() < MAX_UDP_RESOLVED && destination != Err(OpenError::DnsFailed) {
+                        resolved.insert(key, destination.ok());
                     }
 
-                    destination
+                    destination.ok()
                 }
             };
 
@@ -190,10 +198,17 @@ impl Relay {
     where
         W: AsyncWrite + Unpin,
     {
-        let mut buffer = vec![0u8; MAX_PAYLOAD_BYTES + 1];
+        // Room for any datagram: Windows fails the receive of one that does not fit.
+        let mut buffer = vec![0u8; usize::from(u16::MAX)];
         let mut cap = DatagramCap::new(Instant::now());
 
-        while let Ok((read, from)) = socket.recv_from(&mut buffer).await {
+        loop {
+            let (read, from) = match socket.recv_from(&mut buffer).await {
+                Ok(received) => received,
+                // Windows reports here that an earlier datagram met a closed port; the other destinations go on.
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => continue,
+                Err(_) => return,
+            };
             let known = peers.lock().unwrap_or_else(PoisonError::into_inner).contains(&from);
 
             if !known || read > MAX_PAYLOAD_BYTES || !cap.admit(read, Instant::now()) {
@@ -236,18 +251,44 @@ impl Relay {
         }
     }
 
-    /// Copies both ways until both sides finish, or until the node pauses.
+    /// Copies both ways until both sides finish, one finishes and the other falls silent, or the node pauses.
     pub async fn pipe<A, B>(&self, stream: A, target: B)
     where
         A: AsyncRead + AsyncWrite + Unpin,
         B: AsyncRead + AsyncWrite + Unpin,
     {
+        self.pipe_with(stream, target, HALF_CLOSED_IDLE_TIMEOUT, TARGET_WRITE_TIMEOUT)
+            .await;
+    }
+
+    /// [`Self::pipe`] with chosen timeouts (a test uses short ones).
+    async fn pipe_with<A, B>(&self, stream: A, target: B, half_closed_idle: Duration, target_write: Duration)
+    where
+        A: AsyncRead + AsyncWrite + Unpin,
+        B: AsyncRead + AsyncWrite + Unpin,
+    {
         let (stream_read, stream_write) = stream.split();
-        let (target_read, target_write) = target.split();
+        let (target_read, target_half) = target.split();
         let mut paused = self.gate.subscribe();
+        let half_closed = CancellationToken::new();
+        let silence = || async {
+            half_closed.cancelled().await;
+            tokio::time::sleep(half_closed_idle).await;
+        };
         let transfer = future::join(
-            self.copy(stream_read, target_write, Direction::Down),
-            self.copy(target_read, stream_write, Direction::Up),
+            async {
+                let _finished = half_closed.clone().drop_guard();
+
+                self.copy(stream_read, target_half, Direction::Down, silence, target_write)
+                    .await
+            },
+            async {
+                let _finished = half_closed.clone().drop_guard();
+
+                // The client may stop reading for as long as it likes (a paused download).
+                self.copy(target_read, stream_write, Direction::Up, silence, Duration::MAX)
+                    .await
+            },
         );
 
         tokio::select! {
@@ -256,22 +297,33 @@ impl Relay {
         }
     }
 
-    async fn copy<R, W>(&self, mut reader: R, mut writer: W, direction: Direction) -> std::io::Result<()>
+    async fn copy<R, W, F>(
+        &self,
+        mut reader: R,
+        mut writer: W,
+        direction: Direction,
+        silence: impl Fn() -> F,
+        write_timeout: Duration,
+    ) -> std::io::Result<()>
     where
         R: AsyncRead + Unpin,
         W: AsyncWrite + Unpin,
+        F: Future<Output = ()>,
     {
         let mut buffer = vec![0u8; RELAY_BUFFER_BYTES];
 
         loop {
-            let read = reader.read(&mut buffer).await?;
+            let read = tokio::select! {
+                read = reader.read(&mut buffer) => read?,
+                () = silence() => return Err(std::io::ErrorKind::TimedOut.into()),
+            };
 
             if read == 0 {
                 return writer.close().await;
             }
 
             self.gate.throttle(direction, read).await;
-            writer.write_all(&buffer[..read]).await?;
+            tokio::time::timeout(write_timeout, writer.write_all(&buffer[..read])).await??;
             self.traffic.add(direction, read);
         }
     }
@@ -335,6 +387,10 @@ pub async fn resolve_target(
 
     for address in &addresses {
         admit(protocol, *address, port, reach)?;
+
+        if is_own_network(*address) {
+            return Err(OpenError::ForbiddenAddress);
+        }
     }
 
     Ok(addresses
@@ -343,10 +399,173 @@ pub async fn resolve_target(
         .collect())
 }
 
+/// Whether an admitted address is this device or its own IPv6 network. Public addresses can be both: a server's own
+/// address reaches services its firewall hides, and the devices of a home share its global /64, where no NAT stands
+/// between them and this node. The system's route tells which address the node would use; connecting a UDP socket asks
+/// for it and sends nothing.
+fn is_own_network(address: IpAddr) -> bool {
+    let address = address.to_canonical();
+    let any: IpAddr = match address {
+        IpAddr::V4(_) => std::net::Ipv4Addr::UNSPECIFIED.into(),
+        IpAddr::V6(_) => std::net::Ipv6Addr::UNSPECIFIED.into(),
+    };
+
+    std::net::UdpSocket::bind((any, 0))
+        .and_then(|socket| {
+            socket.connect((address, DEFAULT_UDP_PORTS[0]))?;
+            socket.local_addr()
+        })
+        .is_ok_and(|own| shares_network(own.ip(), address))
+}
+
+fn shares_network(own: IpAddr, address: IpAddr) -> bool {
+    match (own, address) {
+        (IpAddr::V6(own), IpAddr::V6(address)) => own.segments()[..4] == address.segments()[..4],
+        _ => own == address,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::limits::Limits;
+
+    /// The public addresses of this device and of its IPv6 neighbours are as closed as the private ones.
+    #[test]
+    fn the_device_and_its_ipv6_network_are_recognised_by_their_public_addresses() {
+        let shares = |own: &str, address: &str| shares_network(own.parse().unwrap(), address.parse().unwrap());
+
+        assert!(shares("2a02:810:1:2::5", "2a02:810:1:2:aaaa::1"), "a neighbour at home");
+        assert!(!shares("2a02:810:1:2::5", "2a02:810:1:3::1"));
+        assert!(shares("93.184.216.34", "93.184.216.34"), "a server's own address");
+        assert!(!shares("93.184.216.34", "93.184.216.35"));
+
+        // The system really answers with the device's own address, for the mapped form of an address too.
+        assert!(is_own_network("127.0.0.1".parse().unwrap()));
+        assert!(is_own_network("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(!is_own_network("93.184.216.34".parse().unwrap()));
+        assert!(!is_own_network("::ffff:93.184.216.34".parse().unwrap()));
+    }
+
+    /// The owner's flag lends the LAN, never the device: its own LAN address is refused like the loopback.
+    #[tokio::test]
+    async fn the_owner_flag_does_not_open_the_devices_own_lan_address() {
+        let probe = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        let own = probe
+            .connect("192.0.2.1:443")
+            .and_then(|()| probe.local_addr())
+            .map(|own| own.ip());
+
+        // A machine with no network, or with a public address, has no such address to test.
+        let Some(own) = own
+            .ok()
+            .filter(|own| rh_tunnel_protocol::net_policy::is_lan_private_ip(*own))
+        else {
+            return;
+        };
+
+        assert_eq!(
+            connect_target(&resolver(&[]), &open(&own.to_string(), 5000), OWNER_WITH_FLAG)
+                .await
+                .err(),
+            Some(OpenError::ForbiddenAddress)
+        );
+    }
+
+    /// A website that ignores the end of the client's side, or stops reading, must not keep the stream forever.
+    #[tokio::test]
+    async fn a_silent_website_does_not_hold_a_stream_the_gateway_has_left() {
+        const SHORT: Duration = Duration::from_millis(100);
+
+        let relay = Relay {
+            gate: Arc::new(Gate::new(Limits::default())),
+            traffic: Arc::default(),
+        };
+        let ends = |relay: Relay, stream: tokio::io::DuplexStream, target: tokio::io::DuplexStream| async move {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                relay.pipe_with(stream.compat(), target.compat(), SHORT, SHORT),
+            )
+            .await
+            .is_ok()
+        };
+
+        // The gateway's end is gone, the website neither answers nor closes.
+        let (stream, gateway) = tokio::io::duplex(1024);
+        let (target, _website) = tokio::io::duplex(1024);
+
+        drop(gateway);
+        assert!(ends(relay.clone(), stream, target).await);
+
+        // The website does not read, so the pipe is busy writing and cannot see that the gateway's end is gone.
+        let (stream, mut gateway) = tokio::io::duplex(1024);
+        let (target, _website) = tokio::io::duplex(16);
+
+        tokio::io::AsyncWriteExt::write_all(&mut gateway, &[0; 512])
+            .await
+            .unwrap();
+        drop(gateway);
+        assert!(ends(relay, stream, target).await);
+    }
+
+    /// A datagram to a closed port and a lookup that failed once cost the association nothing.
+    #[tokio::test]
+    async fn an_association_survives_a_closed_port_and_a_passing_lookup_failure() {
+        let echo = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let echo_address = echo.local_addr().unwrap();
+        let closed_address = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        let relay = Relay {
+            gate: Arc::new(Gate::new(Limits::default())),
+            traffic: Arc::default(),
+        };
+        let (stream, gateway) = tokio::io::duplex(64 * 1024);
+        let failed_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let association = tokio::spawn(async move {
+            relay
+                .serve_udp_with(stream.compat(), move |host, _| {
+                    let failed_once = failed_once.clone();
+
+                    async move {
+                        match host.as_str() {
+                            "closed.test" => Ok(closed_address),
+                            _ if failed_once.swap(true, std::sync::atomic::Ordering::SeqCst) => Ok(echo_address),
+                            _ => Err(OpenError::DnsFailed),
+                        }
+                    }
+                })
+                .await;
+        });
+        let mut gateway = gateway.compat();
+
+        rh_tunnel_protocol::open::read_frame::<_, OpenResponse>(&mut gateway)
+            .await
+            .unwrap();
+
+        // The first datagram to the echo server falls to the failed lookup, the second one arrives.
+        for host in ["closed.test", "echo.test", "echo.test"] {
+            let datagram = Datagram {
+                host: host.into(),
+                port: 443,
+                payload: b"ping".to_vec(),
+            };
+
+            write_datagram(&mut gateway, &datagram).await.unwrap();
+            // Windows reports the closed port with a delay.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        let mut received = [0u8; 16];
+        let (_, node_socket) = tokio::time::timeout(Duration::from_secs(5), echo.recv_from(&mut received))
+            .await
+            .expect("the name must be looked up again")
+            .unwrap();
+
+        echo.send_to(b"pong", node_socket).await.unwrap();
+
+        assert_eq!(read_datagram(&mut gateway).await.unwrap().payload, b"pong");
+        drop(gateway);
+        association.await.unwrap();
+    }
 
     const OWNER_WITH_FLAG: Reach = Reach::new(true, true);
 

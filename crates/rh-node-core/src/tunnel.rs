@@ -21,7 +21,7 @@ use rh_tunnel_protocol::{
 };
 use tokio::{
     sync::{mpsc, watch},
-    task::JoinSet,
+    task::{AbortHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -163,6 +163,16 @@ pub async fn connect_with(
     }
 }
 
+/// Ends the session's driver with the tunnel, also when the caller drops [`serve`] halfway: a driver left alone would
+/// keep a tunnel up that refuses every stream, and the gateway takes a refused ping for an answer.
+struct DriverGuard(AbortHandle);
+
+impl Drop for DriverGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Serves gateway-opened streams until the tunnel drops, the gateway sends a shutdown, the gateway opens no stream
 /// (not even a ping) for `dead_peer_timeout`, the owner changes a switch that was announced as `announced`, or the
 /// caller cancels.
@@ -198,6 +208,7 @@ async fn serve_up_to(
     mut policy: watch::Receiver<OwnerPolicy>,
     max_streams: usize,
 ) -> TunnelEnd {
+    let _driver = DriverGuard(session.driver.abort_handle());
     let (shutdown_tx, mut shutdown_rx) = mpsc::channel(1);
     let silence = tokio::time::sleep(dead_peer_timeout);
     // Dropped with the tunnel: aborts streams whose target would otherwise keep them (and their sockets) alive.
@@ -205,7 +216,7 @@ async fn serve_up_to(
 
     tokio::pin!(silence);
 
-    let end = loop {
+    loop {
         tokio::select! {
             _ = cancel.cancelled() => break TunnelEnd::Cancelled,
             Some(reason) = shutdown_rx.recv() => break TunnelEnd::Shutdown(reason),
@@ -231,10 +242,7 @@ async fn serve_up_to(
                 None => break TunnelEnd::Dropped,
             },
         }
-    };
-
-    session.driver.abort();
-    end
+    }
 }
 
 async fn serve_stream<S>(mut stream: S, relay: Relay, shutdown: mpsc::Sender<ShutdownReason>)
@@ -346,6 +354,43 @@ mod tests {
         })
         .await
         .expect("capacity test timed out");
+    }
+
+    #[tokio::test]
+    async fn a_dropped_run_takes_its_tunnel_down() {
+        let (node_io, gateway_io) = tokio::io::duplex(64 * 1024);
+        let gateway = Session::server(gateway_io.compat());
+        let policy = OwnerPolicy {
+            allow_udp: false,
+            allow_local_network: false,
+        };
+        let (_policy_tx, policy_rx) = watch::channel(policy);
+        let relay = Relay {
+            gate: Arc::new(Gate::new(Limits::default())),
+            traffic: Arc::default(),
+        };
+        let node = tokio::spawn(async move {
+            let session = Session::client(node_io.compat());
+
+            serve(
+                session,
+                relay,
+                &CancellationToken::new(),
+                DEAD_PEER_TIMEOUT,
+                policy,
+                policy_rx,
+            )
+            .await
+        });
+
+        assert!(answers_a_ping(&gateway).await);
+        node.abort();
+
+        tokio::time::timeout(Duration::from_secs(5), gateway.driver)
+            .await
+            .expect("the gateway must see the tunnel end")
+            .unwrap()
+            .ok();
     }
 
     #[tokio::test]
