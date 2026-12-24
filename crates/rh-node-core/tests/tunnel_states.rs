@@ -301,6 +301,84 @@ async fn a_changed_udp_or_lan_switch_reconnects_with_the_new_announcement() {
     .expect("test timed out");
 }
 
+/// The server rotates the refresh token before its answer arrives: turning the node off meanwhile must not lose it.
+#[tokio::test]
+async fn cancelling_during_a_token_refresh_keeps_the_sign_in() {
+    timeout(TEST_TIMEOUT, async {
+        let fake = Fake::start("cancel-refresh").await;
+
+        fake.api.lock().unwrap().token_delay = Duration::from_millis(300);
+
+        let running = start(&fake);
+
+        while fake.api.lock().unwrap().refresh_calls == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        running.cancel.cancel();
+        running.run.await.unwrap();
+
+        assert_eq!(fake.stored_refresh_token().as_deref(), Some("r1"));
+    })
+    .await
+    .expect("test timed out");
+}
+
+/// A gateway that accepts a tunnel and drops it at once is retried ever more slowly, like one that refuses.
+#[tokio::test]
+async fn tunnels_that_drop_at_once_keep_backing_off() {
+    timeout(TEST_TIMEOUT, async {
+        let fake = Fake::start("flapping").await;
+        let running = start(&fake);
+
+        for expected in 1..=2 {
+            fake.accept(None).await.unwrap().driver.abort();
+            wait_for_state(
+                &running.node,
+                |state| matches!(state, NodeState::GatewayUnreachable { attempt, .. } if *attempt == expected),
+            )
+            .await;
+        }
+
+        running.cancel.cancel();
+        running.run.await.unwrap();
+    })
+    .await
+    .expect("test timed out");
+}
+
+/// The updater waits for zero sessions, so a node that is off must not report the ones it had.
+#[tokio::test]
+async fn a_stopped_node_reports_no_open_sessions() {
+    timeout(TEST_TIMEOUT, async {
+        let fake = Fake::start("stopped-stats").await;
+        let running = start(&fake);
+        let session = fake.accept(None).await.unwrap();
+        let mut association = session.opener.open().await.unwrap();
+
+        write_frame(&mut association, &GatewayFrame::UdpAssociate { owner: false })
+            .await
+            .unwrap();
+        assert_eq!(
+            read_frame::<_, OpenResponse>(&mut association).await.unwrap(),
+            OpenResponse::ACCEPTED
+        );
+        running
+            .node
+            .subscribe_stats()
+            .wait_for(|stats| stats.active_sessions == 1)
+            .await
+            .unwrap();
+
+        running.cancel.cancel();
+        running.run.await.unwrap();
+
+        assert_eq!(running.node.stats().active_sessions, 0);
+    })
+    .await
+    .expect("test timed out");
+}
+
 #[tokio::test]
 async fn answered_pings_keep_a_quiet_tunnel_up() {
     timeout(TEST_TIMEOUT, async {

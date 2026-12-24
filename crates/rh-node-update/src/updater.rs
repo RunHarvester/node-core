@@ -4,7 +4,7 @@
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ed25519_dalek::VerifyingKey;
@@ -155,9 +155,13 @@ impl Updater {
         self.status.borrow().clone()
     }
 
-    /// "Restart now": install a ready update even with open sessions. Does nothing while no update is ready.
+    /// "Restart now": install the update on offer, even with open sessions or with automatic install off. Does nothing
+    /// while there is none.
     pub fn restart_now(&self) {
-        if matches!(self.status(), UpdateStatus::ReadyToInstall { .. }) {
+        if matches!(
+            self.status(),
+            UpdateStatus::ReadyToInstall { .. } | UpdateStatus::UpdateAvailable { .. }
+        ) {
             self.restart_requested.store(true, Ordering::SeqCst);
             self.wake.notify_one();
         }
@@ -170,6 +174,10 @@ impl Updater {
 
     /// Fetches the manifest and its signature, verifies, and decides. Leaves `Checking` behind on success.
     pub async fn check(&self, host: &dyn UpdateHost) -> Result<UpdateDecision> {
+        self.check_with(host, host.auto_install()).await
+    }
+
+    async fn check_with(&self, host: &dyn UpdateHost, auto_install: bool) -> Result<UpdateDecision> {
         self.status.send_replace(UpdateStatus::Checking);
 
         let url = &self.config.manifest_url;
@@ -191,7 +199,7 @@ impl Updater {
                 current: &self.config.current_version,
                 platform: self.config.platform,
                 node_id: node_id.as_deref(),
-                auto_install: host.auto_install(),
+                auto_install,
                 gateway_requires_update: host.gateway_requires_update(),
             },
         ))
@@ -294,9 +302,9 @@ impl Updater {
     }
 
     async fn cycle(&self, host: &dyn UpdateHost, cancel: &CancellationToken) -> Result<Option<ReadyUpdate>> {
-        self.restart_requested.store(false, Ordering::SeqCst);
+        let requested = self.restart_requested.swap(false, Ordering::SeqCst);
 
-        let target = match self.check(host).await? {
+        let target = match self.check_with(host, requested || host.auto_install()).await? {
             UpdateDecision::None => {
                 self.status.send_replace(UpdateStatus::UpToDate);
                 return Ok(None);
@@ -318,19 +326,28 @@ impl Updater {
 
         let ready = self.download(target).await?;
 
-        Ok(self.wait_until_installable(host, cancel).await.then_some(ready))
+        Ok((requested || self.wait_until_installable(host, cancel).await).then_some(ready))
     }
 
-    /// Waits for zero open sessions, "Restart now", or a mandatory update; `false` when cancelled first.
+    /// Waits for zero open sessions, "Restart now", or a mandatory update; `false` when cancelled first, or when the
+    /// download has to be decided on again: the owner turned automatic install off, or a check is due (the release may
+    /// have been withdrawn, or replaced by a newer one).
     async fn wait_until_installable(&self, host: &dyn UpdateHost, cancel: &CancellationToken) -> bool {
+        let checked_at = Instant::now();
+
         loop {
             let mandatory = matches!(self.status(), UpdateStatus::ReadyToInstall { mandatory: true, .. });
 
-            if mandatory
-                || host.gateway_requires_update()
-                || host.open_sessions() == 0
-                || self.restart_requested.swap(false, Ordering::SeqCst)
-            {
+            if mandatory || host.gateway_requires_update() || self.restart_requested.swap(false, Ordering::SeqCst) {
+                return true;
+            }
+
+            if !host.auto_install() || checked_at.elapsed() >= self.config.check_interval {
+                self.check_now();
+                return false;
+            }
+
+            if host.open_sessions() == 0 {
                 return true;
             }
 
@@ -527,6 +544,76 @@ mod tests {
         updater.restart_now();
 
         assert!(task.await.unwrap().is_some());
+    }
+
+    /// The window shows "Restart now" for an update that waits for the owner, too.
+    #[cfg(feature = "self-update")]
+    #[tokio::test]
+    async fn restart_now_installs_an_update_while_automatic_install_is_off() {
+        let updater = updater(serve_release("0.1.0").await, "0.1.0");
+        let host = Arc::new(Host {
+            sessions: AtomicU64::new(1),
+            ..Host::default()
+        });
+        let (task, _cancel) = start(&updater, &host);
+
+        updater
+            .subscribe()
+            .wait_for(|s| matches!(s, UpdateStatus::UpdateAvailable { .. }))
+            .await
+            .unwrap();
+        updater.restart_now();
+
+        let ready = tokio::time::timeout(Duration::from_secs(10), task).await;
+
+        assert!(ready.expect("the request must install").unwrap().is_some());
+    }
+
+    #[cfg(feature = "self-update")]
+    #[tokio::test]
+    async fn turning_automatic_install_off_keeps_a_waiting_update_from_installing() {
+        let updater = updater(serve_release("0.1.0").await, "0.1.0");
+        let host = Arc::new(Host {
+            sessions: AtomicU64::new(1),
+            auto_install: AtomicBool::new(true),
+            ..Host::default()
+        });
+        let (task, cancel) = start(&updater, &host);
+
+        ready_status(&updater).await;
+        host.auto_install.store(false, Ordering::SeqCst);
+        host.sessions.store(0, Ordering::SeqCst);
+        tokio::time::sleep(NOT_YET).await;
+
+        assert!(!task.is_finished(), "the owner turned it off");
+        assert!(matches!(updater.status(), UpdateStatus::UpdateAvailable { .. }));
+        cancel.cancel();
+        assert!(task.await.unwrap().is_none());
+    }
+
+    /// A node that is never idle still hears that a release was withdrawn or replaced.
+    #[cfg(feature = "self-update")]
+    #[tokio::test]
+    async fn a_waiting_update_is_checked_again() {
+        let mut updater = Arc::into_inner(updater(serve_release("0.1.0").await, "0.1.0")).unwrap();
+
+        updater.config.check_interval = SHORT;
+
+        let updater = Arc::new(updater);
+        let host = Arc::new(Host {
+            sessions: AtomicU64::new(1),
+            auto_install: AtomicBool::new(true),
+            ..Host::default()
+        });
+        let (task, _cancel) = start(&updater, &host);
+
+        ready_status(&updater).await;
+
+        let mut status = updater.subscribe();
+        let checked = status.wait_for(|s| matches!(s, UpdateStatus::Checking));
+
+        assert!(tokio::time::timeout(Duration::from_secs(10), checked).await.is_ok());
+        assert!(!task.is_finished());
     }
 
     #[cfg(feature = "self-update")]

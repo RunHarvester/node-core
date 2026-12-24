@@ -7,7 +7,7 @@ use rh_tunnel_protocol::{Session, ShutdownReason};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    backoff::{backoff_delay, random_jitter},
+    backoff::{BACKOFF_CAP, backoff_delay, random_jitter},
     config::APP_VERSION,
     error::CoreError,
     gate::OwnerPolicy,
@@ -66,6 +66,9 @@ impl Node {
         });
 
         self.save_stats();
+        // Nothing ticks any more: what the last tick saw must not keep an update waiting for sessions that are gone.
+        self.stats_tx
+            .send_replace(self.stats.lock().expect("stats lock").daily.to_stats());
         end
     }
 
@@ -75,14 +78,24 @@ impl Node {
         loop {
             self.set_connection(NodeState::Connecting);
 
+            let mut connecting = std::pin::pin!(self.connect());
             let outcome = tokio::select! {
-                outcome = self.connect() => outcome,
-                _ = cancel.cancelled() => return self.state(),
+                outcome = &mut connecting => outcome,
+                _ = cancel.cancelled() => {
+                    tokio::select! {
+                        biased;
+                        _ = self.account.refresh_settled() => {}
+                        _ = connecting => {}
+                    }
+
+                    return self.state();
+                }
             };
 
             match outcome {
                 Ok((session, announced)) => {
-                    attempt = 0;
+                    let connected_at = Instant::now();
+
                     self.set_connection(NodeState::OnlinePrivate);
 
                     let policy = self.gate.subscribe_policy();
@@ -95,7 +108,14 @@ impl Node {
                             tracing::info!("the owner changed what the node may relay; reconnecting");
                             continue;
                         }
-                        TunnelEnd::Dropped => tracing::info!("tunnel dropped; reconnecting"),
+                        TunnelEnd::Dropped => {
+                            // A gateway that accepts and drops at once is as unwell as one that refuses.
+                            if connected_at.elapsed() >= BACKOFF_CAP {
+                                attempt = 0;
+                            }
+
+                            tracing::info!("tunnel dropped; reconnecting");
+                        }
                         TunnelEnd::Shutdown(reason) => {
                             return self.stop(shutdown_state(reason)).await;
                         }

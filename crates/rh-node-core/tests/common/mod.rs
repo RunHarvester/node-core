@@ -42,6 +42,8 @@ pub struct ApiState {
     pub refresh_calls: u32,
     pub device_public_key: Option<String>,
     pub gateway_url: String,
+    /// How long the token endpoint holds its answer back after it has rotated the refresh token.
+    pub token_delay: Duration,
 }
 
 pub type SharedApi = Arc<Mutex<ApiState>>;
@@ -171,7 +173,15 @@ fn authorized(api: &SharedApi, headers: &HeaderMap) -> bool {
     expected.is_some() && headers.get("authorization").and_then(|value| value.to_str().ok()) == expected.as_deref()
 }
 
-async fn token(State(api): State<SharedApi>, Form(form): Form<HashMap<String, String>>) -> (StatusCode, Json<Value>) {
+async fn token(state: State<SharedApi>, form: Form<HashMap<String, String>>) -> (StatusCode, Json<Value>) {
+    let delay = state.lock().unwrap().token_delay;
+    let answer = rotate(state, form);
+
+    tokio::time::sleep(delay).await;
+    answer
+}
+
+fn rotate(State(api): State<SharedApi>, Form(form): Form<HashMap<String, String>>) -> (StatusCode, Json<Value>) {
     let mut api = api.lock().unwrap();
 
     if form.get("grant_type").map(String::as_str) != Some("refresh_token")

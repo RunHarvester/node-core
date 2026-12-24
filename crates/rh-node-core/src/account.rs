@@ -64,6 +64,12 @@ impl Account {
         self.refresh_locked(&mut cached).await
     }
 
+    /// Resolves once no refresh is under way. Dropping a refresh halfway loses the rotated token the server already
+    /// answered with, and with it the sign-in.
+    pub async fn refresh_settled(&self) {
+        let _refresh = self.access_token.lock().await;
+    }
+
     /// Runs an API call with the access token, refreshing once if the server rejects it.
     pub async fn authorized<T, F, Fut>(&self, call: F) -> Result<T>
     where
@@ -84,13 +90,17 @@ impl Account {
 
     /// Revokes the refresh token on the server (best effort when offline) and wipes every local secret.
     pub async fn sign_out(&self) -> Result<()> {
+        // Held throughout: a refresh in between would leave the server a new token that nobody revokes.
+        let mut cached = self.access_token.lock().await;
+
         if let Some(refresh_token) = self.secrets.get(REFRESH_TOKEN)?
             && let Err(error) = self.api.revoke(&refresh_token).await
         {
             tracing::warn!(%error, "could not revoke the sign-in on the server; wiping it locally anyway");
         }
 
-        self.forget_sign_in().await?;
+        cached.take();
+        self.secrets.delete(REFRESH_TOKEN)?;
         self.secrets.delete(DEVICE_KEY)
     }
 
